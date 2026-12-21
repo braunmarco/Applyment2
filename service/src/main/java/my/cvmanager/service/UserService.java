@@ -1,18 +1,25 @@
 package my.cvmanager.service;
 
 import jakarta.enterprise.context.ApplicationScoped;
+import jakarta.inject.Inject;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import jakarta.transaction.Transactional;
 import jakarta.validation.ValidationException;
+import my.cvmanager.domain.Role;
 import my.cvmanager.domain.User;
+import my.cvmanager.domain.UserRole;
 import my.cvmanager.repositories.UserDao;
+import my.cvmanager.repositories.UserRoleDao;
+import my.cvmanager.service.dto.RegisterUserRequest;
+import my.cvmanager.service.exception.AuthenticationException;
+import my.cvmanager.service.exception.AuthenticationServiceException;
 import my.cvmanager.service.exception.UserNotFoundException;
-import org.apache.commons.lang3.StringUtils;
 
+import java.time.LocalDateTime;
 import java.util.HashMap;
 import java.util.Map;
-import java.util.function.Supplier;
+import java.util.logging.Level;
 import java.util.logging.Logger;
 
 /**
@@ -44,7 +51,17 @@ public class UserService implements IUserService {
     /**
      * The user data provider instance for this class.
      */
-    private final UserDao dao = new UserDao();
+    private final UserDao userDao;
+
+    /**
+     * the userRole data provider instance for this class
+     */
+    private final UserRoleDao userRoleDao;
+
+    /**
+     * The userService instance for this class
+     */
+    private final AuthorizationService authorizationService;
 
     /**
      * Sets the entity manager instance for this class.
@@ -54,6 +71,20 @@ public class UserService implements IUserService {
      */
     void setEntityManager(EntityManager em) {
         this.em = em;
+    }
+
+    // Required for CDI client proxy creation.
+    /*protected UserService() {
+        this.userDao = null;
+        this.userRoleDao = null;
+        this.authorizationService = null;
+    }*/
+
+    @Inject
+    public UserService(UserDao userDao, UserRoleDao userRoleDao, AuthorizationService authorizationService) {
+        this.userDao = userDao;
+        this.userRoleDao = userRoleDao;
+        this.authorizationService = authorizationService;
     }
 
     /**
@@ -67,31 +98,41 @@ public class UserService implements IUserService {
     @Transactional
     @Override
     public User register(String username, String password, String email) {
+        RegisterUserRequest registerUserRequest = new RegisterUserRequest(username, password, email);
+
+        return register(registerUserRequest);
+    }
+
+    @Transactional
+    public User register(RegisterUserRequest request) {
         // create user
         User user = new User();
-        user.setUsername(username);
-        user.setPassword(password); //TODO: Hashing
-        user.setEmail(email);
+        user.setUsername(request.username());
+        user.setPassword(PasswordHasher.hash(request.password()));
+        user.setEmail(request.email());
 
-        if (userNameExists(username)) {
+        if (userNameExists(request.username())) {
             throw new ValidationException(
-                    "Der Benutzername '" + username + "' ist bereits vergeben."
+                    "Der Benutzername '" + request.username() + "' ist bereits vergeben."
             );
         }
 
-        if (userEmailExists(email)) {
+        if (userEmailExists(request.email())) {
             throw new ValidationException(
-                    "Die E-Mail-Adresse '" + email + "' ist bereits registriert."
+                    "Die E-Mail-Adresse '" + request.email() + "' ist bereits registriert."
             );
         }
 
-        try {
-            dao.persist(user, em); // persist the user
-            logger.info("User has been registered successfully");
-        } catch (Exception ex) {
-            logger.severe("Error registering user: " + ex.getMessage());
-            //TODO: Hier könnte eine spezifische Ausnahmebehandlung erfolgen
-        }
+        userDao.persist(user, em);
+        logger.info("User has been registered successfully");
+
+        // set role "USER" to created user
+        UserRole userRole = new UserRole();
+        userRole.setRole(Role.USER);
+        userRole.setUser(user);
+
+        userRoleDao.persist(userRole, em);
+        logger.info("Role 'USER' has been assigned to the user");
 
         return user;
     }
@@ -102,19 +143,7 @@ public class UserService implements IUserService {
      * @param userId the ID of the user to unregister
      */
     @Transactional
-    @Override
-    public void unregister(Long userId) {
-        User user = dao.find(userId, em);
-
-        if (user != null) {
-            if (isAdmin(user)) {
-                logger.info("User " + user.getUsername() + " cannot be unregistered.");
-            } else {
-                logger.info("User " + user.getUsername() + " has been unregistered successfully.");
-            }
-        } else {
-            logger.warning("User not found");
-        }
+    private void unregister(Long userId) {
     }
 
     /**
@@ -128,17 +157,50 @@ public class UserService implements IUserService {
     @Override
     public User login(String username, String password) {
         try {
-            User user = dao.findOne("username", username, em);
-            if (user != null && user.getPassword().equals(password)) {
-                user.setLoggedIn(true); // mark user as logged-in.
+            User user = userDao.findOne("username", username, em);
 
-                return dao.update(user, em); // update user
+            if (user == null || !PasswordHasher.verify(password, user.getPassword())) {
+                throw new AuthenticationException(
+                        "Ungültige Anmeldedaten"
+                );
             }
-        } catch (Exception ex) {
-            logger.severe("Error during login: " + ex.getMessage());
-        }
 
-        return null;
+            boolean hasValidUserRole = userRoleDao.hasRole(
+                    user.getId(),
+                    Role.USER,
+                    LocalDateTime.now(),
+                    em
+            );
+
+            if (!hasValidUserRole) {
+                logger.warning(
+                        "Login verweigert: Keine gültige USER-Rolle für Benutzer-ID "
+                                + user.getId()
+                );
+
+                throw new AuthenticationException(
+                        "Keine gültige USER-Rolle vorhanden"
+                );
+            }
+
+            user.setLoggedIn(true); // mark user as logged-in.
+
+            return userDao.update(user, em); // update user
+        } catch (AuthenticationException authEx) {
+            logger.warning("Authentifizierung fehlgeschlagen");
+            throw authEx;
+        } catch (Exception ex) {
+            logger.log(
+                    Level.SEVERE,
+                    "Technischer Fehler während der Authentifizierung",
+                    ex
+            );
+
+            throw new AuthenticationServiceException(
+                    "Anmeldung aufgrund eines technischen Fehlers nicht möglich",
+                    ex
+            );
+        }
     }
 
     /**
@@ -149,10 +211,10 @@ public class UserService implements IUserService {
     @Transactional
     @Override
     public void logout(Long userId) {
-        User user = dao.find(userId, em);
+        User user = userDao.find(userId, em);
         if (user != null) {
             user.setLoggedIn(false);
-            dao.update(user, em);
+            userDao.update(user, em);
         }
     }
 
@@ -168,7 +230,7 @@ public class UserService implements IUserService {
      */
     @Transactional
     public void updatePassword(Long id, String newRawPassword) {
-        User user = dao.find(id, em);
+        User user = userDao.find(id, em);
         updatePasswordInternal(user, newRawPassword);
     }
 
@@ -188,16 +250,7 @@ public class UserService implements IUserService {
      */
     @Transactional
     public void resetPassword(String email, String newRawPassword) {
-        if (email == null || email.isBlank()) {
-            throw new IllegalArgumentException("Email must not be null or empty");
-        }
-
-        User user = dao.findOne("email", email, em);
-        if (user == null) {
-            throw new UserNotFoundException("No user found with email: " + email);
-        }
-
-        updatePasswordInternal(user, newRawPassword);
+        throw new UnsupportedOperationException("Password reset requires verified authorization");
     }
 
     /**
@@ -213,8 +266,8 @@ public class UserService implements IUserService {
     private void updatePasswordInternal(User user, String rawPassword) {
         if (user != null) {
             // immer hashen – niemals ein Raw-Passwort speichern
-            user.setPassword(hash(rawPassword));
-            dao.update(user, em);
+            user.setPassword(PasswordHasher.hash(rawPassword));
+            userDao.update(user, em);
         }
     }
 
@@ -229,7 +282,7 @@ public class UserService implements IUserService {
      */
     public String findNewPassword() {
         //TODO: create password generator
-        return hash("newPassword");
+        throw new UnsupportedOperationException("Password generation is not implemented");
     }
 
     /**
@@ -243,8 +296,7 @@ public class UserService implements IUserService {
      * @return the hashed password (currently just returns the raw value)
      */
     private String hash(String raw) {
-        // z.B. BCrypt
-        return raw; // Platzhalter
+        return PasswordHasher.hash(raw);
     }
 
     /**
@@ -257,8 +309,8 @@ public class UserService implements IUserService {
     @Transactional
     @Override
     public boolean validateCredentials(String username, String password) {
-        User user = dao.findOne("username", username, em);
-        return user != null && StringUtils.isEmpty(user.getPassword()) && user.getPassword().equals(password);
+        User user = userDao.findOne("username", username, em);
+        return user != null && PasswordHasher.verify(password, user.getPassword());
     }
 
     /**
@@ -269,12 +321,7 @@ public class UserService implements IUserService {
     @Transactional
     @Override
     public void sendCredentials(String email) {
-        User user = dao.findOne("email", email, em);
-        if (user != null) {
-            String credentials = "username: " + user.getUsername() + " password: " + user.getPassword();
-            logger.info(credentials);
-            logger.info("User credentials have been sent successfully");
-        }
+        throw new UnsupportedOperationException("Sending passwords is not supported");
     }
 
     /**
@@ -292,7 +339,7 @@ public class UserService implements IUserService {
         params.put("email", email);
 
         try {
-            return dao.findOne(params, em);
+            return userDao.findOne(params, em);
         } catch (Exception ex) {
             logger.severe("Error checking if user is registered: " + ex.getMessage());
         }
@@ -310,7 +357,7 @@ public class UserService implements IUserService {
         Map<String, Object> params = new HashMap<>();
         params.put("username", username);
         try {
-            return dao.findOne(params, em) != null;
+            return userDao.findOne(params, em) != null;
         } catch (Exception ex) {
             logger.severe("Error checking if user name exists: " + ex.getMessage());
         }
@@ -329,7 +376,7 @@ public class UserService implements IUserService {
         params.put("email", email);
 
         try {
-            return dao.findOne(params, em) != null;
+            return userDao.findOne(params, em) != null;
         } catch (Exception ex) {
             logger.severe("Error checking if user email exists: " + ex.getMessage());
         }
@@ -338,23 +385,77 @@ public class UserService implements IUserService {
     }
 
     /**
-     * Checks if a user is an administrator.
+     * remove user
      *
-     * @param user the user to check
-     * @return true if the user is an administrator, false otherwise
+     * @param actingUserId user
+     * @param targetUserId
      */
-    public boolean isAdmin(User user) {
-        return isAdmin(user.getUsername(), user.getEmail());
+    @Transactional
+    public void deleteUser(Long actingUserId, Long targetUserId) {
+
+        authorizationService.requireRole(
+                actingUserId, Role.ADMIN
+        );
+
+        // remove user
+        deleteUserInternal(targetUserId);
     }
 
     /**
-     * Checks if a user with the given username and email is an administrator.
+     * Unregisters the user with the given user ID.
      *
-     * @param username the username of the user
-     * @param email    the email address of the user
-     * @return true if the user is an administrator, false otherwise
+     * @param targetUserId the ID of the user to unregister
      */
-    public boolean isAdmin(String username, String email) {
-        return !ADMIN.equals(username);
+    private void deleteUserInternal(Long targetUserId) {
+        User user = userDao.find(targetUserId, em);
+
+        if (user == null) {
+            logger.warning("User not found");
+            throw new UserNotFoundException(
+                    "Benutzer nicht gefunden"
+            );
+        }
+
+        if (authorizationService.isAdmin(user.getId())) {
+            throw new IllegalStateException("Administrator account cannot be deleted");
+        }
+
+        userDao.delete(user, em);
+        logger.info("User has been unregistered successfully");
+    }
+
+    /**
+     * assign role to user required admin role.
+     *
+     * @param userId       which user try to execute the action
+     * @param targetUserId user to assign the role  to
+     * @param role         assigned role to target user
+     */
+    @Transactional
+    public void assignRole(Long userId, Long targetUserId, Role role) {
+        authorizationService.requireRole(userId, Role.ADMIN);
+        User targetUser = userDao.find(targetUserId, em);
+
+        if (targetUser == null) {
+            throw new UserNotFoundException(
+                    "Benutzer nicht gefunden"
+            );
+        }
+
+        if (userRoleDao.hasRole(
+                targetUserId,
+                role,
+                LocalDateTime.now(),
+                em)) {
+
+            logger.warning("User already has active role: " + role);
+            return;
+        }
+
+        UserRole userRole = new UserRole();
+        userRole.setUser(targetUser);
+        userRole.setRole(role);
+
+        userRoleDao.persist(userRole, em);
     }
 }

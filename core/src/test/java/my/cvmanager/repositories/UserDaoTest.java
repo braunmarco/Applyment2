@@ -4,17 +4,39 @@ import jakarta.persistence.EntityManager;
 import jakarta.persistence.EntityManagerFactory;
 import jakarta.persistence.EntityTransaction;
 import jakarta.persistence.Persistence;
-import org.junit.After;
-import org.junit.Before;
-import org.junit.Test;
-
-import static org.junit.Assert.*;
-
 import my.cvmanager.domain.User;
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
+import org.junit.jupiter.api.Test;
 
-/** Integration tests for the inherited UserDao CRUD operations. */
+import static org.junit.jupiter.api.Assertions.*;
+
+/**
+ * Integration tests for the inherited UserDao CRUD operations.
+ */
 public class UserDaoTest {
     private final UserDao dao = new UserDao();
+    private EntityManagerFactory factory;
+    private EntityManager entityManager;
+
+    @BeforeEach
+    public void setUp() {
+        factory = Persistence.createEntityManagerFactory("cvmanagerTestPU");
+        entityManager = factory.createEntityManager();
+    }
+
+    @AfterEach
+    public void tearDown() {
+        if (entityManager != null) {
+            if (entityManager.getTransaction().isActive()) {
+                entityManager.getTransaction().rollback();
+            }
+            entityManager.close();
+        }
+        if (factory != null) {
+            factory.close();
+        }
+    }
 
     @Test
     public void shouldCreateAndReadUser() {
@@ -58,28 +80,6 @@ public class UserDaoTest {
         user.setPassword("test-only-password");
         user.setEmail("test@example.invalid");
         return user;
-    }
-
-    private EntityManagerFactory factory;
-    private EntityManager entityManager;
-
-    @Before
-    public void setUp() {
-        factory = Persistence.createEntityManagerFactory("cvmanagerTestPU");
-        entityManager = factory.createEntityManager();
-    }
-
-    @After
-    public void tearDown() {
-        if (entityManager != null) {
-            if (entityManager.getTransaction().isActive()) {
-                entityManager.getTransaction().rollback();
-            }
-            entityManager.close();
-        }
-        if (factory != null) {
-            factory.close();
-        }
     }
 
     private void inTransaction(Runnable action) {
