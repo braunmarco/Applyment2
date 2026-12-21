@@ -33,6 +33,22 @@ public class UserRoleDao extends BaseDao<UserRole> {
         return cnt > 0;
     }
 
+    /**
+     * Deletes all role assignments of the specified user, regardless of validity.
+     * Must be called within the transaction that deletes the user. As a bulk
+     * operation, this does not synchronize already managed UserRole instances.
+     *
+     * @param userId the user whose assignments should be deleted
+     * @param entityManager the entity manager of the current transaction
+     * @return the number of deleted role assignments
+     */
+    public int deleteByUserId(Long userId, EntityManager entityManager) {
+        return entityManager.createQuery(
+                        "DELETE FROM UserRole ur WHERE ur.user.id = :userId")
+                .setParameter("userId", userId)
+                .executeUpdate();
+    }
+
     public UserRole findByUserIdAndRole(Long userId, Role role, EntityManager entityManager) {
         TypedQuery<UserRole> query = entityManager.createQuery(
                 "SELECT ur from UserRole ur\n" +
