@@ -25,7 +25,6 @@ public class UserBean implements Serializable {
     private final Logger logger = Logger.getLogger(UserBean.class.getName());
 
     private String username;
-    private String password;
     private String email;
 
     private User loggedInUser;
@@ -33,7 +32,8 @@ public class UserBean implements Serializable {
     @Inject
     private IUserService userService;
 
-    private String confirmPassword;
+    @Inject
+    private PasswordInput passwordInput;
 
     /**
      * Registers a new user.
@@ -42,7 +42,7 @@ public class UserBean implements Serializable {
      */
     public String register() {
         try {
-            loggedInUser = userService.register(username, password, email);
+            loggedInUser = userService.register(username, passwordInput.getPassword(), email);
             clearForm();
 
             return "home.xhtml?faces-redirect=true";
@@ -57,6 +57,8 @@ public class UserBean implements Serializable {
                     )
             );
             return null;
+        } finally {
+            passwordInput.clear();
         }
     }
 
@@ -83,7 +85,7 @@ public class UserBean implements Serializable {
      */
     public String login() {
         try {
-            User user = userService.login(username, password);
+            User user = userService.login(username, passwordInput.getPassword());
             if (user != null) {
                 loggedInUser = user;
 
@@ -94,6 +96,8 @@ public class UserBean implements Serializable {
         } catch (AuthenticationException e) {
             // Error handling
             return "login.xhtml?error=true";
+        } finally {
+            passwordInput.clear();
         }
     }
 
@@ -137,7 +141,6 @@ public class UserBean implements Serializable {
     // Hilfsmethode
     private void clearForm() {
         username = null;
-        password = null;
         email = null;
     }
 
@@ -151,11 +154,11 @@ public class UserBean implements Serializable {
     }
 
     public String getPassword() {
-        return password;
+        return passwordInput.getPassword();
     }
 
     public void setPassword(String password) {
-        this.password = password;
+        passwordInput.setPassword(password);
     }
 
     public String getEmail() {
@@ -171,10 +174,10 @@ public class UserBean implements Serializable {
     }
 
     public String getConfirmPassword() {
-        return confirmPassword;
+        return passwordInput.getConfirmPassword();
     }
 
     public void setConfirmPassword(String confirmPassword) {
-        this.confirmPassword = confirmPassword;
+        passwordInput.setConfirmPassword(confirmPassword);
     }
 }
