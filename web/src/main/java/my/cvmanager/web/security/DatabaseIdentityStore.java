@@ -17,7 +17,7 @@ import java.util.stream.Collectors;
  * Adapts the application authentication service to Jakarta Security.
  */
 @ApplicationScoped
-public class CvIdentityStore implements IdentityStore {
+public class DatabaseIdentityStore implements IdentityStore {
     @Inject
     private IUserService userService;
 
