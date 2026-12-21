@@ -420,6 +420,8 @@ public class UserService implements IUserService {
             throw new IllegalStateException("Administrator account cannot be deleted");
         }
 
+        // Remove dependent role assignments before deleting the user.
+        userRoleDao.deleteByUserId(targetUserId, em);
         userDao.delete(user, em);
         logger.info("User has been unregistered successfully");
     }
