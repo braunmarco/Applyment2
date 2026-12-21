@@ -11,12 +11,14 @@ import my.cvmanager.domain.User;
 import my.cvmanager.domain.UserRole;
 import my.cvmanager.repositories.UserDao;
 import my.cvmanager.repositories.UserRoleDao;
+import my.cvmanager.service.dto.AuthenticatedIdentity;
 import my.cvmanager.service.dto.RegisterUserRequest;
 import my.cvmanager.service.exception.AuthenticationException;
 import my.cvmanager.service.exception.AuthenticationServiceException;
 import my.cvmanager.service.exception.UserNotFoundException;
 
 import java.time.LocalDateTime;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.logging.Level;
@@ -157,31 +159,8 @@ public class UserService implements IUserService {
     @Override
     public User login(String username, String password) {
         try {
-            User user = userDao.findOne("username", username, em);
-
-            if (user == null || !PasswordHasher.verify(password, user.getPassword())) {
-                throw new AuthenticationException(
-                        "Ungültige Anmeldedaten"
-                );
-            }
-
-            boolean hasValidUserRole = userRoleDao.hasRole(
-                    user.getId(),
-                    Role.USER,
-                    LocalDateTime.now(),
-                    em
-            );
-
-            if (!hasValidUserRole) {
-                logger.warning(
-                        "Login verweigert: Keine gültige USER-Rolle für Benutzer-ID "
-                                + user.getId()
-                );
-
-                throw new AuthenticationException(
-                        "Keine gültige USER-Rolle vorhanden"
-                );
-            }
+            User user = verifyPassword(username, password);
+            requireValidUserRole(user, LocalDateTime.now());
 
             user.setLoggedIn(true); // mark user as logged-in.
 
@@ -200,6 +179,49 @@ public class UserService implements IUserService {
                     "Anmeldung aufgrund eines technischen Fehlers nicht möglich",
                     ex
             );
+        }
+    }
+
+    /**
+     * Validates credentials and returns the currently active roles without
+     * changing the user's loggedIn state.
+     */
+    @Transactional
+    @Override
+    public AuthenticatedIdentity authenticate(String username, String password) {
+        try {
+            User user = verifyPassword(username, password);
+            LocalDateTime now = LocalDateTime.now();
+            requireValidUserRole(user, now);
+
+            EnumSet<Role> roles = EnumSet.of(Role.USER);
+            if (userRoleDao.hasRole(user.getId(), Role.ADMIN, now, em)) {
+                roles.add(Role.ADMIN);
+            }
+            return new AuthenticatedIdentity(user.getId(), user.getUsername(), roles);
+        } catch (AuthenticationException ex) {
+            logger.warning("Authentifizierung fehlgeschlagen");
+            throw ex;
+        } catch (Exception ex) {
+            logger.log(Level.SEVERE, "Technischer Fehler während der Authentifizierung", ex);
+            throw new AuthenticationServiceException(
+                    "Anmeldung aufgrund eines technischen Fehlers nicht möglich", ex);
+        }
+    }
+
+    private User verifyPassword(String username, String password) {
+        User user = userDao.findOne("username", username, em);
+        if (user == null || !PasswordHasher.verify(password, user.getPassword())) {
+            throw new AuthenticationException("Ungültige Anmeldedaten");
+        }
+        return user;
+    }
+
+    private void requireValidUserRole(User user, LocalDateTime now) {
+        if (!userRoleDao.hasRole(user.getId(), Role.USER, now, em)) {
+            logger.warning("Login verweigert: Keine gültige USER-Rolle für Benutzer-ID "
+                    + user.getId());
+            throw new AuthenticationException("Keine gültige USER-Rolle vorhanden");
         }
     }
 
