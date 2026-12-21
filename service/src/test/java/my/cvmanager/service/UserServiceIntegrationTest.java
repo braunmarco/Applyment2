@@ -9,6 +9,7 @@ import my.cvmanager.domain.User;
 import my.cvmanager.domain.UserRole;
 import my.cvmanager.repositories.UserDao;
 import my.cvmanager.repositories.UserRoleDao;
+import my.cvmanager.service.dto.AuthenticatedIdentity;
 import my.cvmanager.service.dto.RegisterUserRequest;
 import my.cvmanager.service.exception.AuthenticationException;
 import org.junit.jupiter.api.AfterEach;
@@ -17,6 +18,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.time.LocalDateTime;
+import java.util.Set;
 import java.util.function.Supplier;
 
 public class UserServiceIntegrationTest {
@@ -196,6 +198,52 @@ public class UserServiceIntegrationTest {
         Assertions.assertEquals(0L, countRoleAssignments(target.getId()));
         Assertions.assertNotNull(em.find(User.class, admin.getId()));
         Assertions.assertEquals(2L, countRoleAssignments(admin.getId()));
+    }
+
+    @Test
+    void testAuthenticateWithActiveAdminRole() {
+        User user = registerTestUserWithRoleExpiry(TEST_NOW, TEST_NOW.plusDays(10));
+        addAdminRole(user.getId(), null);
+
+        AuthenticatedIdentity identity = inTransaction(
+                () -> userService.authenticate(TEST_USERNAME, TEST_PWD_1234));
+
+        Assertions.assertEquals(user.getId(), identity.userId());
+        Assertions.assertEquals(TEST_USERNAME, identity.username());
+        Assertions.assertEquals(Set.of(Role.USER, Role.ADMIN), identity.roles());
+        em.clear();
+        Assertions.assertFalse(em.find(User.class, user.getId()).isLoggedIn());
+    }
+
+    @Test
+    void testAuthenticateWithExpiredAdminRole() {
+        User user = registerTestUserWithRoleExpiry(TEST_NOW, TEST_NOW.plusDays(10));
+        addAdminRole(user.getId(), TEST_NOW.minusDays(1));
+
+        AuthenticatedIdentity identity = inTransaction(
+                () -> userService.authenticate(TEST_USERNAME, TEST_PWD_1234));
+
+        Assertions.assertEquals(Set.of(Role.USER), identity.roles());
+    }
+
+    @Test
+    void testAuthenticateRejectsExpiredUserRoleEvenWithAdminRole() {
+        User user = registerTestUserWithRoleExpiry(TEST_NOW.minusDays(10), TEST_NOW.minusDays(1));
+        addAdminRole(user.getId(), null);
+
+        Assertions.assertThrows(AuthenticationException.class,
+                () -> inTransaction(() -> userService.authenticate(TEST_USERNAME, TEST_PWD_1234)));
+    }
+
+    private void addAdminRole(Long userId, LocalDateTime validTo) {
+        inTransaction(() -> {
+            UserRole role = new UserRole();
+            role.setUser(em.find(User.class, userId));
+            role.setRole(Role.ADMIN);
+            role.setValidTo(validTo);
+            em.persist(role);
+            return null;
+        });
     }
 
     private long countRoleAssignments(Long userId) {
