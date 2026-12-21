@@ -5,10 +5,10 @@ import jakarta.faces.application.FacesMessage;
 import jakarta.faces.context.FacesContext;
 import jakarta.inject.Inject;
 import jakarta.inject.Named;
-import jakarta.security.enterprise.AuthenticationException;
 import jakarta.validation.ValidationException;
 import my.cvmanager.domain.User;
 import my.cvmanager.service.IUserService;
+import my.cvmanager.service.exception.AuthenticationException;
 
 import java.io.Serializable;
 import java.util.logging.Logger;
