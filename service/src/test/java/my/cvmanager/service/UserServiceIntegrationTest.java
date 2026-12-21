@@ -37,6 +37,8 @@ public class UserServiceIntegrationTest {
         UserDao userDao = new UserDao();
         UserRoleDao userRoleDao = new UserRoleDao();
 
+        authorizationService = new AuthorizationService(userRoleDao);
+        authorizationService.setEntityManager(em);
         userService = new UserService(userDao, userRoleDao, authorizationService);
         userService.setEntityManager(em);
     }
@@ -156,6 +158,51 @@ public class UserServiceIntegrationTest {
         User storedUser = em.find(User.class, user.getId());
         // verify user attribute loggedIn
         Assertions.assertFalse(storedUser.isLoggedIn());
+    }
+
+    @Test
+    void testDeleteUserRemovesAllRoleAssignments() {
+        User admin = inTransaction(() -> userService.register(
+                new RegisterUserRequest("adminUser", TEST_PWD_1234, "adminUser@example.com")));
+        User target = inTransaction(() -> userService.register(
+                new RegisterUserRequest(TEST_USERNAME, TEST_PWD_1234, TEST_USER_MAIL)));
+
+        inTransaction(() -> {
+            UserRole adminRole = new UserRole();
+            adminRole.setUser(em.find(User.class, admin.getId()));
+            adminRole.setRole(Role.ADMIN);
+            em.persist(adminRole);
+
+            // An expired role must also be removed, not only active USER roles.
+            UserRole expiredRole = new UserRole();
+            expiredRole.setUser(em.find(User.class, target.getId()));
+            expiredRole.setRole(Role.ADMIN);
+            expiredRole.setValidTo(TEST_NOW.minusDays(1));
+            em.persist(expiredRole);
+            return null;
+        });
+
+        em.clear();
+        Assertions.assertEquals(2L, countRoleAssignments(target.getId()));
+        Assertions.assertEquals(2L, countRoleAssignments(admin.getId()));
+
+        inTransaction(() -> {
+            userService.deleteUser(admin.getId(), target.getId());
+            return null;
+        });
+
+        em.clear();
+        Assertions.assertNull(em.find(User.class, target.getId()));
+        Assertions.assertEquals(0L, countRoleAssignments(target.getId()));
+        Assertions.assertNotNull(em.find(User.class, admin.getId()));
+        Assertions.assertEquals(2L, countRoleAssignments(admin.getId()));
+    }
+
+    private long countRoleAssignments(Long userId) {
+        return em.createQuery(
+                        "SELECT COUNT(ur) FROM UserRole ur WHERE ur.user.id = :userId", Long.class)
+                .setParameter("userId", userId)
+                .getSingleResult();
     }
 
     private User registerTestUserWithRoleExpiry(LocalDateTime from, LocalDateTime to) {
