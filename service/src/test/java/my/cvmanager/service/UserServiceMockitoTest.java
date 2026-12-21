@@ -9,6 +9,7 @@ import my.cvmanager.repositories.UserDao;
 import my.cvmanager.repositories.UserRoleDao;
 import my.cvmanager.service.exception.AuthenticationException;
 import my.cvmanager.service.exception.AuthenticationServiceException;
+import my.cvmanager.service.exception.AuthorizationException;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -274,6 +275,7 @@ public class UserServiceMockitoTest {
         // Verify zero delete calls independently of the exception assertion.
         Mockito.verify(userDao, Mockito.never())
                 .delete(Mockito.any(User.class), Mockito.eq(em));
+        Mockito.verifyNoInteractions(userRoleDao);
     }
 
     /**
@@ -302,9 +304,25 @@ public class UserServiceMockitoTest {
         Mockito.verify(authorizationService)
                 .requireRole(adminId, Role.ADMIN);
 
-        // Assert: verify(mock) expects exactly one matching invocation.
-        Mockito.verify(userDao)
-                .delete(targetUser, em);
+        // Role assignments must be deleted before the user.
+        var order = Mockito.inOrder(userRoleDao, userDao);
+        order.verify(userRoleDao).deleteByUserId(targetUserId, em);
+        order.verify(userDao).delete(targetUser, em);
+    }
+
+    @Test
+    public void testDeleteUserWithoutAdminRole() {
+        Long actingUserId = 1L;
+        Long targetUserId = 2L;
+        Mockito.doThrow(new AuthorizationException("Access denied"))
+                .when(authorizationService).requireRole(actingUserId, Role.ADMIN);
+
+        Assertions.assertThrows(
+                AuthorizationException.class,
+                () -> userService.deleteUser(actingUserId, targetUserId)
+        );
+
+        Mockito.verifyNoInteractions(userDao, userRoleDao);
     }
 
     /**
